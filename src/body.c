@@ -20,6 +20,7 @@
 #include "box3d/id.h"
 
 #include <stddef.h>
+#include <string.h>
 
 // Get a validated body from a world using an id.
 b3Body* b3GetBodyFullId( b3World* world, b3BodyId bodyId )
@@ -1040,6 +1041,98 @@ void b3Body_SetTransform( b3BodyId bodyId, b3Pos position, b3Quat rotation )
 		}
 
 		shapeId = shape->nextShapeId;
+	}
+}
+
+void b3World_SetBodyTransforms( b3WorldId worldId, const b3BodyId* bodyIds, const b3WorldTransform* transforms, int count )
+{
+	b3World* world = b3GetUnlockedWorldFromId( worldId );
+	if ( world == NULL )
+	{
+		return;
+	}
+
+	b3BroadPhase* broadPhase = &world->broadPhase;
+	const float speculativeDistance = B3_SPECULATIVE_DISTANCE;
+	bool enlarged[b3_bodyTypeCount] = { 0 };
+
+	for ( int i = 0; i < count; ++i )
+	{
+		b3BodyId bodyId = bodyIds[i];
+		b3WorldTransform transform = transforms[i];
+		B3_ASSERT( b3IsValidPosition( transform.p ) );
+		B3_ASSERT( b3IsValidQuat( transform.q ) );
+		B3_ASSERT( bodyId.world0 == world->worldId );
+
+		b3Body* body = b3GetBodyFullId( world, bodyId );
+		b3BodySim* bodySim = b3GetBodySim( world, body );
+
+		if ( memcmp( &bodySim->transform, &transform, sizeof( b3WorldTransform ) ) == 0 )
+		{
+			continue;
+		}
+
+		B3_REC( world, BodySetTransform, bodyId, transform.p, transform.q );
+
+		bodySim->transform = transform;
+		bodySim->center = b3TransformWorldPoint( bodySim->transform, bodySim->localCenter );
+
+		b3Matrix3 rotationMatrix = b3MakeMatrixFromQuat( bodySim->transform.q );
+		bodySim->invInertiaWorld = b3MulMM( b3MulMM( rotationMatrix, bodySim->invInertiaLocal ), b3Transpose( rotationMatrix ) );
+
+		bodySim->rotation0 = bodySim->transform.q;
+		bodySim->center0 = bodySim->center;
+
+		int shapeId = body->headShapeId;
+		while ( shapeId != B3_NULL_INDEX )
+		{
+			b3Shape* shape = b3Array_Get( world->shapes, shapeId );
+			b3AABB aabb = b3ComputeFatShapeAABB( shape, transform, speculativeDistance );
+			shape->aabb = aabb;
+
+			if ( b3AABB_Contains( shape->fatAABB, aabb ) == false )
+			{
+				float margin = shape->aabbMargin;
+				b3AABB fatAABB;
+				fatAABB.lowerBound.x = aabb.lowerBound.x - margin;
+				fatAABB.lowerBound.y = aabb.lowerBound.y - margin;
+				fatAABB.lowerBound.z = aabb.lowerBound.z - margin;
+				fatAABB.upperBound.x = aabb.upperBound.x + margin;
+				fatAABB.upperBound.y = aabb.upperBound.y + margin;
+				fatAABB.upperBound.z = aabb.upperBound.z + margin;
+				shape->fatAABB = fatAABB;
+
+				// The body could be disabled
+				if ( shape->proxyKey != B3_NULL_INDEX )
+				{
+					b3BodyType proxyType = B3_PROXY_TYPE( shape->proxyKey );
+					if ( proxyType == b3_staticBody )
+					{
+						// The static tree is not rebuilt
+						b3BroadPhase_MoveProxy( broadPhase, shape->proxyKey, fatAABB );
+					}
+					else
+					{
+						b3BroadPhase_EnlargeProxy( broadPhase, shape->proxyKey, fatAABB );
+						enlarged[proxyType] = true;
+					}
+				}
+			}
+
+			shapeId = shape->nextShapeId;
+		}
+	}
+
+	// Enlarging leaves a proxy's ancestors loose until the tree is rebuilt. A step would do that, but queries
+	// may come before the next step, and a world that is only queried is never stepped.
+	if ( enlarged[b3_dynamicBody] )
+	{
+		b3DynamicTree_Rebuild( broadPhase->trees + b3_dynamicBody, false );
+	}
+
+	if ( enlarged[b3_kinematicBody] )
+	{
+		b3DynamicTree_Rebuild( broadPhase->trees + b3_kinematicBody, false );
 	}
 }
 
