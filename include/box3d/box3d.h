@@ -527,6 +527,14 @@ B3_API b3WorldTransform b3Body_GetTransform( b3BodyId bodyId );
 /// @see b3BodyDef::position and b3BodyDef::rotation
 B3_API void b3Body_SetTransform( b3BodyId bodyId, b3Pos position, b3Quat rotation );
 
+/// Set the world transforms of many bodies, in order: for bodies that something outside the simulation moves a
+/// little at a time, such as query shapes that follow an animation. A body already at its transform is left alone.
+/// Where b3Body_SetTransform takes a shape that has left its fat AABB out of the broad-phase tree and inserts it
+/// again, this enlarges it in place, as a step does for a body that moved, and rebuilds the enlarged part of the
+/// trees once at the end. Bodies and transforms are parallel arrays of count elements.
+B3_API void b3World_SetBodyTransforms( b3WorldId worldId, const b3BodyId* bodyIds, const b3WorldTransform* transforms,
+									   int count );
+
 /// Get a local point on a body given a world point
 B3_API b3Vec3 b3Body_GetLocalPoint( b3BodyId bodyId, b3Pos worldPoint );
 
